@@ -1,0 +1,23 @@
+{
+  "name": "NexusOps-Remediator",
+  "description": "SRE remediator embedded in LangGraph. Proposes kubectl / Terraform actions grounded in live MCP context (Terraform Registry MCP + Docker MCP).",
+  "version": "0.1.0",
+  "api": {
+    "type": "a2a",
+    "url": "in-process://nexusops/langgraph",
+    "version": "0.1.0"
+  },
+  "auth": {
+    "type": "none",
+    "instructions": "MVP: orchestrated by LangGraph; HTTP transport optional."
+  },
+  "capabilities": [
+    {
+      "type": "sre.remediate",
+      "description": "Builds Task Card with proposed_actions and MCP evidence for Auditor approval.",
+      "parameters": {
+        "orchestrator": "langgraph"
+      }
+    }
+  ]
+}

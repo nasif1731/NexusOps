@@ -1,0 +1,23 @@
+{
+  "name": "NexusOps-Auditor",
+  "description": "Infrastructure governance agent. Reviews Task Cards for PCI-DSS / SOC2-minded controls before any Terraform apply or Kubernetes change executes.",
+  "version": "0.1.0",
+  "api": {
+    "type": "a2a",
+    "url": "http://127.0.0.1:8765",
+    "version": "0.1.0"
+  },
+  "auth": {
+    "type": "none",
+    "instructions": "Local demo only; use mTLS or API keys in production."
+  },
+  "capabilities": [
+    {
+      "type": "governance.review",
+      "description": "Accept POST /tasks with a Task Card JSON; returns AuditDecision (approved|rejected).",
+      "parameters": {
+        "taskSchema": "nexusops.a2a.schemas.TaskCard"
+      }
+    }
+  ]
+}

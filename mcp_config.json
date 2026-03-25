@@ -1,0 +1,14 @@
+{
+  "servers": {
+    "terraform": {
+      "command": "npx",
+      "args": ["-y", "terraform-mcp-server"],
+      "env": {}
+    },
+    "docker": {
+      "command": "npx",
+      "args": ["-y", "mcp-server-docker"],
+      "env": {}
+    }
+  }
+}

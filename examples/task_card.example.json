@@ -1,0 +1,21 @@
+{
+  "task_id": "550e8400-e29b-41d4-a716-446655440000",
+  "correlation_id": "incident-2026-03-24-001",
+  "risk_level": "medium",
+  "proposed_actions": [
+    {
+      "tool": "kubectl",
+      "params": ["scale", "deployment/nexusops-nginx", "--replicas=1", "-n", "default"],
+      "terraform_plan_summary": "N/A — in-cluster replica restore after synthetic outage"
+    }
+  ],
+  "evidence": {
+    "mcp": {
+      "terraform": { "tool": "search_providers", "body": "…" },
+      "docker": { "tool": "list_containers", "body": "…" }
+    },
+    "logs": ["MonitorAgent: ALERT deployment unhealthy"]
+  },
+  "audit_seq": 1,
+  "prev_audit_hash": null
+}
