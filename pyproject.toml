@@ -19,10 +19,16 @@ dependencies = [
     "uvicorn[standard]>=0.30.0",
     "typer>=0.12.0",
     "python-dotenv>=1.0.0",
+    # ChatOps dependencies
+    "discord.py>=2.4.0",
+    "slack-sdk>=3.29.0",
+    "sqlalchemy>=2.0",
+    "asyncpg>=0.29.0",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0", "ruff>=0.6"]
+dev = ["pytest>=8.0", "ruff>=0.6", "pytest-asyncio>=0.24.0"]
+chatops = ["discord.py>=2.4.0", "slack-sdk>=3.29.0", "sqlalchemy>=2.0", "asyncpg>=0.29.0"]
 
 [project.scripts]
 nexusops = "nexusops.cli:app"

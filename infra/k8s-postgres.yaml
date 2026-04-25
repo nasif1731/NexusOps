@@ -1,0 +1,303 @@
+---
+# PostgreSQL StatefulSet for production
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-config
+  namespace: nexusops
+data:
+  postgresql.conf: |
+    # PostgreSQL Configuration for NexusOps
+    max_connections = 200
+    shared_buffers = 256MB
+    effective_cache_size = 1GB
+    maintenance_work_mem = 64MB
+    checkpoint_completion_target = 0.9
+    wal_buffers = 16MB
+    default_statistics_target = 100
+    random_page_cost = 1.1
+    effective_io_concurrency = 200
+    work_mem = 1310kB
+    min_wal_size = 1GB
+    max_wal_size = 4GB
+    max_worker_processes = 4
+    max_parallel_workers_per_gather = 2
+    max_parallel_workers = 4
+    max_parallel_maintenance_workers = 2
+    
+  pg_hba.conf: |
+    local   all             all                                     trust
+    host    all             all             127.0.0.1/32            md5
+    host    all             all             ::1/128                 md5
+    host    all             all             0.0.0.0/0               md5
+
+---
+# PersistentVolumeClaim for PostgreSQL
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres-data
+  namespace: nexusops
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: standard
+  resources:
+    requests:
+      storage: 50Gi
+
+---
+# PostgreSQL Service
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: nexusops
+  labels:
+    app: postgres
+spec:
+  ports:
+  - port: 5432
+    targetPort: 5432
+    protocol: TCP
+    name: postgresql
+  selector:
+    app: postgres
+  type: ClusterIP
+
+---
+# PostgreSQL StatefulSet
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  namespace: nexusops
+  labels:
+    app: postgres
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      securityContext:
+        fsGroup: 999
+      
+      containers:
+      - name: postgres
+        image: postgres:16-alpine
+        imagePullPolicy: IfNotPresent
+        
+        ports:
+        - containerPort: 5432
+          name: postgresql
+        
+        env:
+        - name: POSTGRES_DB
+          value: nexusops
+        - name: POSTGRES_USER
+          valueFrom:
+            secretKeyRef:
+              name: postgres-credentials
+              key: username
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: postgres-credentials
+              key: password
+        - name: PGDATA
+          value: /var/lib/postgresql/data/pgdata
+        - name: POSTGRES_INITDB_ARGS
+          value: "--encoding=UTF8 --locale=en_US.UTF-8"
+        
+        resources:
+          requests:
+            cpu: 250m
+            memory: 256Mi
+          limits:
+            cpu: 1000m
+            memory: 2Gi
+        
+        livenessProbe:
+          exec:
+            command:
+            - /bin/sh
+            - -c
+            - pg_isready -U $POSTGRES_USER
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+        
+        readinessProbe:
+          exec:
+            command:
+            - /bin/sh
+            - -c
+            - pg_isready -U $POSTGRES_USER
+          initialDelaySeconds: 10
+          periodSeconds: 5
+          timeoutSeconds: 3
+          failureThreshold: 2
+        
+        volumeMounts:
+        - name: postgres-data
+          mountPath: /var/lib/postgresql/data
+        - name: postgres-config
+          mountPath: /etc/postgresql
+          readOnly: true
+        - name: init-scripts
+          mountPath: /docker-entrypoint-initdb.d
+          readOnly: true
+        
+        securityContext:
+          runAsUser: 999
+          runAsNonRoot: true
+          allowPrivilegeEscalation: false
+      
+      volumes:
+      - name: postgres-config
+        configMap:
+          name: postgres-config
+      - name: init-scripts
+        configMap:
+          name: postgres-init-script
+          defaultMode: 0755
+      
+      volumeClaimTemplates:
+      - metadata:
+          name: postgres-data
+        spec:
+          accessModes:
+          - ReadWriteOnce
+          storageClassName: standard
+          resources:
+            requests:
+              storage: 50Gi
+
+---
+# Secret for PostgreSQL credentials
+# Create with: kubectl create secret generic postgres-credentials -n nexusops \
+#   --from-literal=username=nexusops \
+#   --from-literal=password=YOUR_SECURE_PASSWORD
+apiVersion: v1
+kind: Secret
+metadata:
+  name: postgres-credentials
+  namespace: nexusops
+type: Opaque
+stringData:
+  username: "" # Set via kubectl
+  password: "" # Set via kubectl
+
+---
+# ConfigMap with initialization script
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-init-script
+  namespace: nexusops
+data:
+  01-init.sql: |
+    -- PostgreSQL initialization script for NexusOps
+    -- This script sets up the database schema and initial configuration
+    
+    -- Create schemas
+    CREATE SCHEMA IF NOT EXISTS nexusops;
+    CREATE SCHEMA IF NOT EXISTS audit;
+    
+    -- Create extension for UUID support
+    CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+    CREATE EXTENSION IF NOT EXISTS "pg_trgm";
+    
+    -- Create incident table
+    CREATE TABLE IF NOT EXISTS nexusops.incidents (
+        id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+        incident_id VARCHAR(255) NOT NULL UNIQUE,
+        telemetry_event JSONB,
+        status VARCHAR(50) NOT NULL DEFAULT 'detecting',
+        severity VARCHAR(20) NOT NULL,
+        summary TEXT,
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        resolved_at TIMESTAMP,
+        created_by VARCHAR(255),
+        incident_metadata JSONB DEFAULT '{}',
+        PRIMARY KEY (id)
+    );
+    
+    -- Create indexes
+    CREATE INDEX idx_incident_id ON nexusops.incidents(incident_id);
+    CREATE INDEX idx_status ON nexusops.incidents(status);
+    CREATE INDEX idx_created_at ON nexusops.incidents(created_at DESC);
+    CREATE INDEX idx_severity ON nexusops.incidents(severity);
+    
+    -- Create thread_messages table
+    CREATE TABLE IF NOT EXISTS nexusops.thread_messages (
+        id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+        incident_id VARCHAR(255) NOT NULL,
+        discord_message_id BIGINT,
+        discord_channel_id BIGINT,
+        thread_id VARCHAR(255),
+        message_type VARCHAR(50),
+        content TEXT,
+        metadata JSONB DEFAULT '{}',
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (incident_id) REFERENCES nexusops.incidents(incident_id)
+    );
+    
+    CREATE INDEX idx_tm_incident_id ON nexusops.thread_messages(incident_id);
+    CREATE INDEX idx_tm_discord_message_id ON nexusops.thread_messages(discord_message_id);
+    CREATE INDEX idx_tm_message_type ON nexusops.thread_messages(message_type);
+    
+    -- Create approvals table
+    CREATE TABLE IF NOT EXISTS nexusops.approvals (
+        id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+        incident_id VARCHAR(255) NOT NULL,
+        approval_type VARCHAR(50) NOT NULL,
+        status VARCHAR(50) NOT NULL DEFAULT 'pending',
+        approver_name VARCHAR(255),
+        approval_reason TEXT,
+        approval_method VARCHAR(50),
+        discord_reaction_emoji VARCHAR(10),
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        approved_at TIMESTAMP,
+        rejected_at TIMESTAMP,
+        metadata JSONB DEFAULT '{}',
+        FOREIGN KEY (incident_id) REFERENCES nexusops.incidents(incident_id)
+    );
+    
+    CREATE INDEX idx_app_incident_id ON nexusops.approvals(incident_id);
+    CREATE INDEX idx_app_status ON nexusops.approvals(status);
+    CREATE INDEX idx_app_type ON nexusops.approvals(approval_type);
+    
+    -- Create audit_logs table
+    CREATE TABLE IF NOT EXISTS audit.logs (
+        id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+        incident_id VARCHAR(255) NOT NULL,
+        action VARCHAR(255) NOT NULL,
+        actor VARCHAR(255),
+        actor_type VARCHAR(50),
+        previous_state JSONB,
+        new_state JSONB,
+        previous_hash VARCHAR(64),
+        content_hash VARCHAR(64) NOT NULL,
+        metadata JSONB DEFAULT '{}',
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    
+    CREATE INDEX idx_audit_incident_id ON audit.logs(incident_id);
+    CREATE INDEX idx_audit_action ON audit.logs(action);
+    CREATE INDEX idx_audit_created_at ON audit.logs(created_at DESC);
+    
+    -- Grant permissions
+    GRANT USAGE ON SCHEMA nexusops TO postgres;
+    GRANT USAGE ON SCHEMA audit TO postgres;
+    GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA nexusops TO postgres;
+    GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA audit TO postgres;

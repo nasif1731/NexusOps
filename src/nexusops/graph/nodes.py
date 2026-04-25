@@ -65,8 +65,15 @@ def monitor_node(state: NexusState) -> dict[str, Any]:
 
 async def investigate_node(state: NexusState) -> dict[str, Any]:
     logs = list(state.get("infrastructure_logs") or [])
-    evidence = await gather_mcp_evidence(mcp_config_path())
-    logs.append("Investigate: MCP evidence gathered (terraform + docker)")
+    
+    # Try to gather MCP evidence, but don't fail if unavailable
+    evidence = {}
+    try:
+        evidence = await gather_mcp_evidence(mcp_config_path())
+        logs.append("Investigate: MCP evidence gathered (terraform + docker)")
+    except Exception as e:
+        logs.append(f"Investigate: MCP evidence skipped ({str(e)[:50]})")
+    
     return {
         "mcp_evidence": evidence,
         "infrastructure_logs": logs,

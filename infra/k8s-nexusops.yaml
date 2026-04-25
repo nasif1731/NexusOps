@@ -1,0 +1,292 @@
+---
+# Kubernetes Namespace
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: nexusops
+  labels:
+    app.kubernetes.io/name: nexusops
+    app.kubernetes.io/version: "1.0.0"
+
+---
+# ConfigMap for application configuration
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nexusops-config
+  namespace: nexusops
+data:
+  LOG_LEVEL: "INFO"
+  ENV: "production"
+  # Add other non-sensitive configuration here
+  mcp_config.json: |
+    {
+      "mcpServers": {
+        "terraform-registry": {
+          "command": "npx",
+          "args": ["-y", "terraform-registry-mcp"]
+        },
+        "docker": {
+          "command": "python",
+          "args": ["-m", "nexusops.mcp_servers.docker_server"]
+        }
+      }
+    }
+
+---
+# Secret for sensitive configuration
+# Create with: kubectl create secret generic nexusops-secrets -n nexusops \
+#   --from-literal=discord-token=YOUR_TOKEN \
+#   --from-literal=db-password=YOUR_PASSWORD \
+#   --from-literal=db-url=postgresql://user:pass@postgres:5432/nexusops
+apiVersion: v1
+kind: Secret
+metadata:
+  name: nexusops-secrets
+  namespace: nexusops
+type: Opaque
+# Note: Use kubectl create or external secrets operator for actual values
+stringData:
+  discord_token: "" # Set via kubectl
+  db_password: "" # Set via kubectl
+  db_url: "" # Set via kubectl
+
+---
+# PersistentVolumeClaim for audit logs
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: nexusops-audit-logs
+  namespace: nexusops
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: standard
+  resources:
+    requests:
+      storage: 10Gi
+
+---
+# Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nexusops-orchestrator
+  namespace: nexusops
+  labels:
+    app: nexusops
+    component: orchestrator
+    version: "1.0.0"
+spec:
+  replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app: nexusops
+      component: orchestrator
+  template:
+    metadata:
+      labels:
+        app: nexusops
+        component: orchestrator
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8000"
+        prometheus.io/path: "/metrics"
+    spec:
+      serviceAccountName: nexusops
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+      
+      containers:
+      - name: orchestrator
+        image: nexusops:latest
+        imagePullPolicy: Always
+        
+        ports:
+        - name: http
+          containerPort: 8000
+          protocol: TCP
+        
+        env:
+        # Configuration from ConfigMap
+        - name: LOG_LEVEL
+          valueFrom:
+            configMapKeyRef:
+              name: nexusops-config
+              key: LOG_LEVEL
+        - name: ENV
+          valueFrom:
+            configMapKeyRef:
+              name: nexusops-config
+              key: ENV
+        
+        # Secrets
+        - name: DISCORD_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: nexusops-secrets
+              key: discord_token
+        - name: DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: nexusops-secrets
+              key: db_url
+        - name: DISCORD_CHANNEL_ID
+          valueFrom:
+            configMapKeyRef:
+              name: nexusops-config
+              key: DISCORD_CHANNEL_ID
+        
+        # Standard environment variables
+        - name: PYTHONUNBUFFERED
+          value: "1"
+        - name: PYTHONDONTWRITEBYTECODE
+          value: "1"
+        
+        resources:
+          requests:
+            cpu: 200m
+            memory: 512Mi
+          limits:
+            cpu: 1000m
+            memory: 2Gi
+        
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: http
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+        
+        readinessProbe:
+          httpGet:
+            path: /ready
+            port: http
+          initialDelaySeconds: 10
+          periodSeconds: 5
+          timeoutSeconds: 3
+          failureThreshold: 2
+        
+        volumeMounts:
+        - name: audit-logs
+          mountPath: /app/var
+        - name: config
+          mountPath: /app/mcp_config.json
+          subPath: mcp_config.json
+          readOnly: true
+        
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+              - ALL
+      
+      volumes:
+      - name: audit-logs
+        persistentVolumeClaim:
+          claimName: nexusops-audit-logs
+      - name: config
+        configMap:
+          name: nexusops-config
+          items:
+          - key: mcp_config.json
+            path: mcp_config.json
+
+---
+# Service
+apiVersion: v1
+kind: Service
+metadata:
+  name: nexusops
+  namespace: nexusops
+  labels:
+    app: nexusops
+    component: orchestrator
+spec:
+  type: ClusterIP
+  ports:
+  - name: http
+    port: 80
+    targetPort: http
+    protocol: TCP
+  selector:
+    app: nexusops
+    component: orchestrator
+
+---
+# ServiceAccount
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: nexusops
+  namespace: nexusops
+
+---
+# RBAC Role (if needed for Kubernetes operations)
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: nexusops
+  namespace: nexusops
+rules:
+# Add specific rules if NexusOps needs to interact with Kubernetes API
+- apiGroups: [""]
+  resources: ["pods", "services", "configmaps"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["apps"]
+  resources: ["deployments"]
+  verbs: ["get", "list", "watch"]
+
+---
+# RoleBinding
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: nexusops
+  namespace: nexusops
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: nexusops
+subjects:
+- kind: ServiceAccount
+  name: nexusops
+  namespace: nexusops
+
+---
+# HorizontalPodAutoscaler
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: nexusops
+  namespace: nexusops
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: nexusops-orchestrator
+  minReplicas: 1
+  maxReplicas: 3
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 70
+  - type: Resource
+    resource:
+      name: memory
+      target:
+        type: Utilization
+        averageUtilization: 80
